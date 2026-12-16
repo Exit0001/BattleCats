@@ -926,12 +926,32 @@ async def payment_create_stages(body: StagesPaymentRequest):
     return resp
 
 
+def _done_order_response(order: dict):
+    """ออเดอร์ที่ทำเสร็จแล้ว → คืนรหัสใหม่ในรูปแบบเดียวกับตอนสำเร็จครั้งแรก (idempotent)"""
+    if order.get("status") != "done" or not order.get("new_transfer_code"):
+        return None
+    print(f"[ORDER] {order.get('order_id')} ส่งซ้ำหลังเสร็จแล้ว → คืนรหัสเดิม")
+    return {
+        "success":               True,
+        "already_done":          True,
+        "new_transfer_code":     order["new_transfer_code"],
+        "new_confirmation_code": order.get("new_confirmation_code"),
+        "summary":               [],
+        "wallet_credited":       None,
+    }
+
+
 @app.post("/api/payment/verify/{order_id}")
 async def payment_verify(order_id: str, slip: UploadFile = File(...)):
     """เช็คสลิป และ ถ้าผ่าน ให้รัน BCSFE ต่อ"""
     order = get_order(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="ไม่พบ order นี้")
+
+    # ทำเสร็จแล้ว (เช่น เน็ตหลุดตอนได้ผลครั้งแรก แล้วลูกค้ากดส่งซ้ำ) → ส่งรหัสเดิมกลับ ไม่ตรวจสลิปซ้ำ
+    done_resp = _done_order_response(order)
+    if done_resp:
+        return done_resp
 
     if is_order_expired(order):
         raise HTTPException(status_code=400, detail="order หมดอายุแล้ว กรุณาสั่งใหม่")
@@ -1056,6 +1076,10 @@ async def payment_verify_voucher(order_id: str, body: VoucherRedeemRequest):
     order = get_order(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="ไม่พบ order นี้")
+
+    done_resp = _done_order_response(order)
+    if done_resp:
+        return done_resp
 
     if is_order_expired(order):
         raise HTTPException(status_code=400, detail="order หมดอายุแล้ว กรุณาสั่งใหม่")
